@@ -25,7 +25,7 @@ and write to mongo database, so the app query the mongo instead of blockchain (s
 
 **Requirement and installation**
  
-* We need Python 3.9+
+* We need Python >= 3.12 (the Docker image uses python:3.12-slim)
 
 Install libraries
 

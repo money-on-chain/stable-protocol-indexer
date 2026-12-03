@@ -151,7 +151,7 @@ Needs the project deps (`web3`, `pymongo`, …) importable — see the repo READ
 Local dev:
 
 ```bash
-~/.pyenv/versions/3.9.18/bin/python -m venv .venv
+python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python scripts/backfill_omoc.py --config config.json --addresses-only
 ```
