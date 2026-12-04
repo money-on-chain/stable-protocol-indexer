@@ -62,6 +62,7 @@ from web3 import Web3
 from indexer.tasks import StableIndexerTasks
 from indexer.scan_logs_transactions import ScanLogsTransactions
 from indexer.base.decoder import UnknownEvent
+from indexer.base.hexutils import to_0x, normalize_log
 from indexer.logger import log
 
 
@@ -256,7 +257,7 @@ def route_log(scanner, connection_manager, ts_cache, raw_log, dry_run, mongo_ret
     created_at = block_timestamp(connection_manager, ts_cache, raw_log["blockNumber"])
     fake_raw_tx = {
         "status": 1,
-        "hash": raw_log["transactionHash"].hex(),
+        "hash": to_0x(raw_log["transactionHash"]),
         "blockNumber": raw_log["blockNumber"],
         "gas": 0,
         "gasPrice": 0,
@@ -264,7 +265,7 @@ def route_log(scanner, connection_manager, ts_cache, raw_log, dry_run, mongo_ret
         "timestamp": created_at,
         "createdAt": created_at,
         "from": None,
-        "logs": [raw_log],
+        "logs": [normalize_log(raw_log)],
     }
     what = "mongo write for {0} {1}:{2}".format(event_name, fake_raw_tx["hash"], raw_log["logIndex"])
     with_mongo_retries(what, lambda: scanner.process_logs(fake_raw_tx), retries=mongo_retries)

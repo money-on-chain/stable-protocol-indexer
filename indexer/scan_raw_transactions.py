@@ -2,7 +2,7 @@ import datetime
 import time
 from web3 import Web3
 from web3.exceptions import TransactionNotFound
-from hexbytes import HexBytes
+from .base.hexutils import to_0x, normalize_log
 from collections import OrderedDict
 
 from indexer.logger import log
@@ -110,7 +110,7 @@ def index_raw_tx(
         for tx_rcp in receipts:
             if confirm_mode:
                 raw_tx = collection_raw_transactions.find_one({
-                    "hash": str(HexBytes(tx_rcp['hash']).hex()),
+                    "hash": to_0x(tx_rcp['hash']),
                     "blockNumber": tx_rcp['blockNumber']
                 })
                 if raw_tx:
@@ -118,28 +118,28 @@ def index_raw_tx(
                     continue
 
             d_tx = OrderedDict()
-            d_tx["hash"] = str(HexBytes(tx_rcp['hash']).hex())
+            d_tx["hash"] = to_0x(tx_rcp['hash'])
             d_tx["blockNumber"] = tx_rcp['blockNumber']
-            d_tx["blockHash"] = str(HexBytes(tx_rcp['blockHash']).hex())
+            d_tx["blockHash"] = to_0x(tx_rcp['blockHash'])
             d_tx["from"] = tx_rcp['from']
             d_tx["to"] = tx_rcp['to']
             d_tx["value"] = str(tx_rcp['value'])
             d_tx["gas"] = tx_rcp['gas']
             d_tx["gasPrice"] = str(tx_rcp['gasPrice'])
             d_tx["gasUsed"] = tx_rcp['gasUsed']
-            d_tx["input"] = str(tx_rcp['input'])
+            d_tx["input"] = to_0x(tx_rcp['input'])
             d_tx["receipt"] = True
             d_tx["processed"] = False
             #d_tx["gas_used"] = tx_rcp['gasUsed']
             d_tx["confirmations"] = connection_helper.connection_manager.block_number - tx_rcp['blockNumber']
             d_tx["timestamp"] = fil_txs["block_ts"]
-            d_tx["logs"] = tx_rcp['logs']
+            d_tx["logs"] = [normalize_log(tx_log) for tx_log in tx_rcp['logs']]
             d_tx["status"] = tx_rcp['status']
             d_tx["createdAt"] = fil_txs["block_ts"]
             d_tx["lastUpdatedAt"] = datetime.datetime.now()
 
             post_id = collection_raw_transactions.find_one_and_update(
-                {"hash": str(HexBytes(tx_rcp['hash']).hex()), "blockNumber": tx_rcp['blockNumber']},
+                {"hash": to_0x(tx_rcp['hash']), "blockNumber": tx_rcp['blockNumber']},
                 {"$set": d_tx},
                 upsert=True)
 

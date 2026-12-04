@@ -12,8 +12,6 @@
 """
 
 from web3 import Web3, Account
-from web3._utils.threads import Timeout
-from web3.exceptions import TimeExhausted
 import json
 import os
 import datetime
@@ -231,19 +229,19 @@ class ConnectionManager(BaseConnectionManager):
         else:
             events_functions = list()
             for fn_events in sc.events:
-                events_functions.append(fn_events.__name__)
+                events_functions.append(fn_events.event_name)
 
         r_events = dict()
         for fn_events in sc.events:
 
-            if fn_events.__name__ in events_functions:
+            if fn_events.event_name in events_functions:
                 l_event = list()
-                event_filter = fn_events.createFilter(fromBlock=from_block, toBlock=to_block)
+                event_filter = fn_events.create_filter(from_block=from_block, to_block=to_block)
                 event_entries = event_filter.get_all_entries()
                 for event_entry in event_entries:
-                    if event_entry['event'] == fn_events.__name__:
+                    if event_entry['event'] == fn_events.event_name:
                         l_event.append(event_entry)
-                r_events[fn_events.__name__] = l_event
+                r_events[fn_events.event_name] = l_event
         return r_events
 
     def logs_from(self, sc, events_functions, from_block, to_block, block_steps=2880):
