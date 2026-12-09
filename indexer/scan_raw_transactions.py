@@ -225,6 +225,70 @@ def scan_raw_txs(options, connection_helper, filter_contracts, task=None):
     log.info("[1. Scan Raw Txs] Done! Processed: [{0}] in [{1} seconds]".format(processed, duration))
 
 
+DERIVED_COLLECTIONS = ('Transaction', 'omoc_operations', 'lending_user_operations')
+
+
+def purge_reorged_block(connection_helper, block_number):
+    """Detect and purge all records derived from orphaned transactions at block_number.
+
+    Compares the blockHash stored in raw_transactions against the canonical hash reported by the node.
+    On mismatch, deletes the orphaned raw_transactions and every record derived from them
+    (Transaction, omoc_operations, lending_user_operations, event_*) by tx hash. The confirming scan then
+    re-indexes the block's canonical txs as unprocessed and scan_logs rebuilds their records.
+
+    Returns True if a reorg was detected and purged.
+    """
+    canonical_block = connection_helper.connection_manager.get_block(block_number)
+    canonical_hash = to_0x(canonical_block['hash'])
+
+    collection_raw_transactions = connection_helper.mongo_collection('raw_transactions')
+    orphaned = list(collection_raw_transactions.find(
+        {"blockNumber": block_number, "blockHash": {"$exists": True, "$ne": canonical_hash}},
+        {"hash": 1}
+    ))
+
+    if not orphaned:
+        return False
+
+    orphaned_hashes = [tx["hash"] for tx in orphaned]
+    log.warning("[Reorg] Block {0}: {1} orphaned tx(s) detected, canonical_hash={2}. Purging.".format(
+        block_number, len(orphaned_hashes), canonical_hash))
+
+    collection_raw_transactions.delete_many(
+        {"blockNumber": block_number, "blockHash": {"$exists": True, "$ne": canonical_hash}}
+    )
+
+    db = connection_helper.m_client[connection_helper.config['mongo']['db']]
+    for coll_name in db.list_collection_names():
+        if coll_name in DERIVED_COLLECTIONS or coll_name.startswith('event_'):
+            query = {"hash": {"$in": orphaned_hashes}}
+            if coll_name == 'Transaction':
+                # many Transaction records only carry transactionHash
+                query = {"$or": [query, {"transactionHash": {"$in": orphaned_hashes}}]}
+            result = db[coll_name].delete_many(query)
+            if result.deleted_count:
+                log.warning("[Reorg] Purged {0} record(s) from '{1}'".format(
+                    result.deleted_count, coll_name))
+
+    # The derived records above are matched by tx hash only. If an orphaned tx was re-mined in a
+    # later canonical block, the main scan already indexed and processed it there, and the delete
+    # just removed the records built from that valid copy too. Re-queue it so scan_logs rebuilds
+    # them, together with every tx after it: a later tx may have updated a record that was just
+    # deleted. Rebuilding is idempotent (upserts). A tx re-mined at the same height is re-indexed by
+    # the confirming scan right after this purge.
+    remined = list(collection_raw_transactions.find({"hash": {"$in": orphaned_hashes}}, {"blockNumber": 1}))
+    if remined:
+        from_block = min(tx["blockNumber"] for tx in remined)
+        result = collection_raw_transactions.update_many(
+            {"blockNumber": {"$gte": from_block}, "processed": True},
+            {"$set": {"processed": False}})
+        log.warning("[Reorg] {0} orphaned tx(s) were re-mined from block {1}: re-queued {2} raw tx(s) "
+                    "from that block on to rebuild their records".format(
+                        len(remined), from_block, result.modified_count))
+
+    return True
+
+
 def scan_raw_txs_confirming(options, connection_helper, filter_contracts, task=None):
 
     start_time = time.time()
@@ -269,6 +333,9 @@ def scan_raw_txs_confirming(options, connection_helper, filter_contracts, task=N
 
     processed = 0
     while current_block <= to_block:
+
+        # detect and repair reorgs before re-indexing
+        purge_reorged_block(connection_helper, current_block)
 
         # index our contracts only
         block_processed = index_raw_tx(
