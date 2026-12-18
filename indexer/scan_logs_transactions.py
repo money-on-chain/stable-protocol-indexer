@@ -3,6 +3,7 @@ import datetime
 from collections import OrderedDict
 
 from .logger import log
+from .revert_info import decode_reverted_call, revert_reason
 from .events import EventMoCExchangeRiskProMint, \
     EventMoCExchangeRiskProRedeem,\
     EventTokenTransfer, \
@@ -565,6 +566,17 @@ class ScanLogsTransactions:
             d_tx["timestamp"] = raw_tx["timestamp"]
             d_tx["createdAt"] = raw_tx["createdAt"]
             d_tx["lastUpdatedAt"] = datetime.datetime.now()
+            d_tx["status"] = 'failed'
+
+            # What the user tried to do (function, token, amount sent,
+            # recipient) and why it reverted, so the webapp can show the
+            # attempted operation instead of a bare "transaction failed".
+            d_tx.update(decode_reverted_call(
+                raw_tx, self.contracts_addresses, self.contracts_loaded))
+            reason = revert_reason(
+                self.connection_helper.connection_manager.web3, raw_tx)
+            if reason:
+                d_tx["revertReason"] = reason
 
             post_id = collection_tx.find_one_and_update(
                 {"transactionHash": d_tx['hash'],
@@ -574,10 +586,12 @@ class ScanLogsTransactions:
                 upsert=True)
             d_tx['post_id'] = post_id
 
-            log.info("Tx (REVERT) {0} From: [{1}] Tx Hash: {2}".format(
+            log.info("Tx (REVERT) {0} From: [{1}] Tx Hash: {2} Function: {3} Reason: {4}".format(
                 d_tx["event"],
                 d_tx["address"],
-                raw_tx['hash'],))
+                raw_tx['hash'],
+                d_tx.get("revertedFunction"),
+                d_tx.get("revertReason"),))
 
             return
 
