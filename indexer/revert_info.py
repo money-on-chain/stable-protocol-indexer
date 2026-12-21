@@ -6,6 +6,8 @@ carry the attempted operation (function, token, amount sent, recipient) so the
 webapp can show e.g. "mint DOC with 0.01 RBTC - failed" instead of a bare
 "transaction failed".
 """
+import ast
+
 from web3 import Web3
 
 from indexer.logger import log
@@ -165,15 +167,35 @@ def decode_reverted_call(raw_tx, contracts_addresses, contracts_loaded):
 
 
 def clean_revert_reason(message):
-    """'execution reverted: Not enough balance' -> 'Not enough balance'."""
-    if not message:
-        return None
-    text = str(message).strip()
+    """'execution reverted: Not enough balance' -> 'Not enough balance'.
+
+    None when there is no reason, or when the message is not a revert at all
+    (rate limit, missing historical state, timeout...)."""
+    text = str(message or "").strip()
     for prefix in REVERT_PREFIXES:
         if text.startswith(prefix):
-            text = text[len(prefix):].strip()
-            break
-    return text or None
+            return text[len(prefix):].strip() or None
+    return None
+
+
+def _error_message(e):
+    """The node's own error message. RSK answers reverts with code -32015,
+    which web3 raises as Web3RPCError: its .message is the repr of the whole
+    error object, the plain text is only in rpc_response."""
+    response = getattr(e, "rpc_response", None)
+    error = response.get("error") if isinstance(response, dict) else None
+    if error is None:
+        error = getattr(e, "message", None) or (e.args[0] if e.args else None)
+    return error.get("message") if isinstance(error, dict) else error
+
+
+def repair_revert_reason(saved):
+    """Clean a reason saved as the repr of the node's error object."""
+    try:
+        error = ast.literal_eval(saved)
+    except (ValueError, SyntaxError):
+        return None
+    return clean_revert_reason(error.get("message")) if isinstance(error, dict) else None
 
 
 def revert_reason(web3, raw_tx):
@@ -198,8 +220,5 @@ def revert_reason(web3, raw_tx):
     try:
         web3.eth.call(call, int(raw_tx["blockNumber"]) - 1)
     except Exception as e:
-        message = getattr(e, "message", None) or (e.args[0] if e.args else None)
-        if isinstance(message, dict):
-            message = message.get("message")
-        return clean_revert_reason(message)
+        return clean_revert_reason(_error_message(e))
     return None

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from web3 import Web3
+from web3.providers.base import BaseProvider
 
 from indexer.revert_info import ERC20_FUNCTIONS_ABI, clean_revert_reason, decode_reverted_call, revert_reason
 
@@ -112,7 +113,9 @@ def test_revert_reason_none_when_replay_succeeds_or_is_silent():
 
 def test_clean_revert_reason():
     assert clean_revert_reason("execution reverted: foo") == "foo"
-    assert clean_revert_reason("bar") == "bar"
+    assert clean_revert_reason("VM Exception while processing transaction: revert foo") == "foo"
+    assert clean_revert_reason("VM Exception while processing transaction: revert") is None
+    assert clean_revert_reason("header not found") is None  # node failure, not a revert
     assert clean_revert_reason(None) is None
 
 
@@ -155,3 +158,27 @@ def test_rrc20_mint_stable_token():
     tx = _tx(MOC, rrc20, "mintStableTokenVendors", [10 ** 18, Web3.to_checksum_address(VENDOR)])
     assert decode_reverted_call(tx, ADDRESSES, loaded) == {
         "revertedFunction": "mintStableTokenVendors", "tokenInvolved": "STABLE", "RBTCAmount": str(10 ** 18)}
+
+
+class _RpcError(BaseProvider):
+    """A node answering every call with this JSON-RPC error, through real web3."""
+
+    def __init__(self, code, message):
+        super().__init__()
+        self.error = {"code": code, "message": message, "data": "0x"}
+
+    def make_request(self, method, params):
+        return {"jsonrpc": "2.0", "id": 1, "error": self.error}
+
+
+@pytest.mark.parametrize("code,message,expected", [
+    (-32015, "VM Exception while processing transaction: revert gas price is above the max allowed",
+     "gas price is above the max allowed"),
+    (-32015, "VM Exception while processing transaction: revert", None),
+    (-32005, "rate limit exceeded", None),
+    (-32000, "missing trie node", None),
+])
+def test_revert_reason_from_node_error(code, message, expected):
+    tx = {**_tx(MOC, moc, "redeemBPro", [1]),
+          "from": Web3.to_checksum_address(USER), "to": Web3.to_checksum_address(MOC)}
+    assert revert_reason(Web3(_RpcError(code, message)), tx) == expected

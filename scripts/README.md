@@ -181,6 +181,9 @@ no `revertBackfilledAt`:
 4. `$set`s those fields plus `status: "failed"` and `revertBackfilledAt`. Fields
    already on the row are never overwritten.
 
+Each run first repairs `revertReason` values that an earlier version saved as
+the node's whole error object (`{'code': -32015, 'message': ...}`).
+
 Rows that could not be decoded are still marked, so a re-run skips them
 (`--retry` redoes them). It never touches `raw_transactions` or the indexer
 cursors, so it is safe to run while the indexer is running.

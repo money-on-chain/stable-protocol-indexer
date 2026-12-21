@@ -20,7 +20,8 @@ Only ``Transaction`` rows with ``event: "ERROR"`` that have no
 ``$set`` of the decoded fields plus ``revertBackfilledAt`` (also set when
 nothing could be decoded, so a re-run skips it; use ``--retry`` to redo
 those). It never touches ``raw_transactions`` or the indexer cursors, and
-never overwrites a field the live indexer already wrote.
+never overwrites a field the live indexer already wrote (except to repair
+a malformed ``revertReason``, see below).
 
 The tx calldata comes from ``raw_transactions`` (same hash), or from the
 node (``eth_getTransaction``) when that raw tx is gone.
@@ -32,6 +33,9 @@ MoC's ``maxGasPrice`` check reproduces) on the state of the block before
 it. That needs the node to serve historical state for old blocks; when it
 can't, or the replay doesn't fail the same way, the row just gets no
 ``revertReason``. ``--no-reason`` skips the replays entirely.
+
+Every run also repairs reasons that an earlier version saved as the node's
+whole error object instead of its message.
 
 The summary at the end counts rows per function and per reason.
 
@@ -59,7 +63,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from indexer.base.hexutils import to_0x
 from indexer.logger import log
-from indexer.revert_info import decode_reverted_call, revert_reason
+from indexer.revert_info import decode_reverted_call, repair_revert_reason, revert_reason
 from indexer.tasks import StableIndexerTasks
 
 from backfill_omoc import load_config, with_mongo_retries  # noqa: E402  (same dir)
@@ -123,6 +127,22 @@ def build_update(row, raw, contracts_addresses, contracts_loaded, web3, with_rea
     return {k: v for k, v in fields.items() if k in FIELDS and row.get(k) in (None, "")}
 
 
+def repair_reasons(collection_tx, block_filter, dry_run):
+    """Fix revertReason values an earlier version saved as the node's whole
+    error object ("{'code': -32015, 'message': ...}"). Needs no node."""
+    query = {"event": "ERROR", "revertReason": {"$regex": r"^\{"}, **block_filter}
+    rows = with_mongo_retries("list raw reasons", lambda: list(
+        collection_tx.find(query, {"revertReason": 1, "transactionHash": 1})))
+    for row in rows:
+        reason = repair_revert_reason(row["revertReason"])
+        change = {"$set": {"revertReason": reason}} if reason else {"$unset": {"revertReason": ""}}
+        if dry_run:
+            log.info("repair {0}: {1}".format(row.get("transactionHash"), reason))
+        else:
+            with_mongo_retries("repair reason", lambda: collection_tx.update_one({"_id": row["_id"]}, change))
+    log.info("{0} raw revert reasons {1}".format(len(rows), "to repair" if dry_run else "repaired"))
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", default="config.json", help="path to the indexer config json (default: config.json)")
@@ -150,12 +170,14 @@ def main():
     query = {"event": "ERROR", "revertedFunction": {"$exists": False}}
     if not args.retry:
         query[MARKER] = {"$exists": False}
-    if args.from_block is not None or args.to_block is not None:
-        query["blockNumber"] = {}
-        if args.from_block is not None:
-            query["blockNumber"]["$gte"] = args.from_block
-        if args.to_block is not None:
-            query["blockNumber"]["$lte"] = args.to_block
+    block_filter = {}
+    if args.from_block is not None:
+        block_filter.setdefault("blockNumber", {})["$gte"] = args.from_block
+    if args.to_block is not None:
+        block_filter.setdefault("blockNumber", {})["$lte"] = args.to_block
+    query.update(block_filter)
+
+    repair_reasons(collection_tx, block_filter, args.dry_run)
 
     # Collect ids first: the rows are updated while we go.
     ids = [row["_id"] for row in with_mongo_retries("list ERROR rows", lambda: list(

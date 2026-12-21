@@ -131,3 +131,21 @@ def test_no_reason_and_block_range(env):
     rows = run("--no-reason", "--from-block", "100", "--to-block", "100")
     assert rows["a"]["revertedFunction"] == "mintDocVendors" and "revertReason" not in rows["a"]
     assert backfill.MARKER not in rows["b"] and eth.calls == []
+
+
+def test_repairs_reasons_saved_as_error_object(env):
+    run, _ = env
+    col = backfill.load_tasks({}).connection_helper.mongo_collection("Transaction")
+    raw = str({"code": -32015, "message": "VM Exception while processing transaction: revert " + GAS_REASON,
+               "data": "0x08c379a0"})
+    base = {"event": "ERROR", "address": USER, "blockNumber": 105, "revertedFunction": "mintDocVendors"}
+    col.insert_many([
+        {**base, "_id": "raw", "transactionHash": _h(6), "revertReason": raw},
+        {**base, "_id": "node", "transactionHash": _h(7), "revertReason": str({"code": -32005, "message": "rate limit"})},
+        {**base, "_id": "good", "transactionHash": _h(8), "revertReason": "amount is not enough"},
+    ])
+    assert run("--dry-run")["raw"]["revertReason"] == raw
+    rows = run()
+    assert rows["raw"]["revertReason"] == GAS_REASON
+    assert "revertReason" not in rows["node"]
+    assert rows["good"]["revertReason"] == "amount is not enough"
