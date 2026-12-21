@@ -181,6 +181,10 @@ no `revertBackfilledAt`:
 4. `$set`s those fields plus `status: "failed"` and `revertBackfilledAt`. Fields
    already on the row are never overwritten.
 
+Only txs sent to MoC or its tokens (TC/TP/TG) are processed. Reverted calls to
+other contracts (mostly oracle publications) can't be decoded, and each would
+cost a replay; `--all` includes them, just to add the reason.
+
 Each run first repairs `revertReason` values that an earlier version saved as
 the node's whole error object (`{'code': -32015, 'message': ...}`).
 
@@ -200,5 +204,5 @@ Same config / env overrides as `backfill_omoc.py` (`--config`, `APP_CONFIG`,
 python scripts/backfill_reverted_txs.py --config settings/productive/moc-mainnet.json --dry-run --limit 50
 # run it
 python scripts/backfill_reverted_txs.py --config settings/productive/moc-mainnet.json
-# options: --from-block / --to-block, --no-reason, --retry, --delay <seconds>
+# options: --from-block / --to-block, --all, --no-reason, --retry, --delay <seconds>
 ```

@@ -34,6 +34,10 @@ it. That needs the node to serve historical state for old blocks; when it
 can't, or the replay doesn't fail the same way, the row just gets no
 ``revertReason``. ``--no-reason`` skips the replays entirely.
 
+Only txs sent to MoC or its tokens are processed. Reverted calls to other
+contracts can't be decoded and are mostly oracle publications, often 100x
+more; ``--all`` includes them, just to add the reason.
+
 Every run also repairs reasons that an earlier version saved as the node's
 whole error object instead of its message.
 
@@ -70,16 +74,25 @@ from backfill_omoc import load_config, with_mongo_retries  # noqa: E402  (same d
 
 
 MARKER = "revertBackfilledAt"
+BATCH = 1000
 # Fields the backfill may add; anything already on the row is kept.
 FIELDS = ("revertedFunction", "tokenInvolved", "RBTCAmount", "amount",
           "otherAddress", "isPositive", "revertReason", "status")
 
 
+class ContractsOnly(StableIndexerTasks):
+    """Loads the contracts but schedules nothing: schedule_tasks() also creates
+    the indexer's mongo indexes, which would write even on --dry-run."""
+
+    def schedule_tasks(self):
+        pass
+
+
 def load_tasks(config):
-    """Load every contract exactly like production (no task loop)."""
-    cfg = dict(config)
-    cfg["tasks"] = {}
-    return StableIndexerTasks(cfg)
+    """Load the MoC and token contracts like production. OMOC is left out: it
+    isn't needed here, and loading it creates the OMOC indexes in mongo."""
+    addresses = {k: v for k, v in config["addresses"].items() if k != "IRegistry"}
+    return ContractsOnly({**config, "addresses": addresses})
 
 
 def raw_tx_for(row, collection_raw, web3):
@@ -110,6 +123,32 @@ def raw_tx_for(row, collection_raw, web3):
         "gasPrice": str(tx["gasPrice"]),
         "blockNumber": tx["blockNumber"],
     }
+
+
+def select_rows(rows, collection_raw, contracts_addresses):
+    """Keep the rows whose tx went to MoC or its tokens: the only calls that
+    can be decoded. The rest (mostly oracle price publications) can be 100x
+    more, and would cost one replay each. Returns (kept, skipped, missing);
+    rows whose raw tx is gone are kept, the node is asked about them later."""
+    targets = {contracts_addresses[key].lower() for key in ("MoC", "TC", "TP", "TG")
+               if contracts_addresses.get(key)}
+    kept, skipped, missing = [], 0, 0
+    for i in range(0, len(rows), BATCH):
+        batch = rows[i:i + BATCH]
+        hashes = [row.get("transactionHash") for row in batch]
+        to = {raw["hash"]: (raw.get("to") or "").lower() for raw in with_mongo_retries(
+            "read tx targets", lambda: list(collection_raw.find(
+                {"hash": {"$in": hashes}}, {"_id": 0, "hash": 1, "to": 1})))}
+        for row in batch:
+            target = to.get(row.get("transactionHash"))
+            if target is not None and target not in targets:
+                skipped += 1
+                continue
+            missing += target is None
+            kept.append(row)
+        if (i // BATCH) % 20 == 19:
+            log.info("checked {0}/{1} rows".format(i + len(batch), len(rows)))
+    return kept, skipped, missing
 
 
 def build_update(row, raw, contracts_addresses, contracts_loaded, web3, with_reason=True):
@@ -149,6 +188,8 @@ def parse_args():
     parser.add_argument("--from-block", type=int, help="only rows at or after this block")
     parser.add_argument("--to-block", type=int, help="only rows at or before this block")
     parser.add_argument("--limit", type=int, help="process at most this many rows")
+    parser.add_argument("--all", action="store_true",
+                        help="also process txs sent to other contracts (oracles, governance...): only adds the reason")
     parser.add_argument("--no-reason", action="store_true", help="skip the eth_call replays (no revertReason)")
     parser.add_argument("--retry", action="store_true",
                         help="also redo rows a previous run marked but could not decode")
@@ -180,8 +221,15 @@ def main():
     repair_reasons(collection_tx, block_filter, args.dry_run)
 
     # Collect ids first: the rows are updated while we go.
-    ids = [row["_id"] for row in with_mongo_retries("list ERROR rows", lambda: list(
-        collection_tx.find(query, {"_id": 1}).sort("blockNumber", 1)))]
+    rows = with_mongo_retries("list ERROR rows", lambda: list(
+        collection_tx.find(query, {"transactionHash": 1}).sort("blockNumber", 1)))
+    log.info("{0} ERROR rows pending".format(len(rows)))
+    if not args.all:
+        rows, skipped, missing = select_rows(rows, collection_raw, tasks.contracts_addresses)
+        log.info("  {0} skipped: sent to other contracts (oracles, governance...), see --all".format(skipped))
+        log.info("  {0} to process, {1} of them not in raw_transactions (read from the node)".format(
+            len(rows), missing))
+    ids = [row["_id"] for row in rows]
     if args.limit:
         ids = ids[:args.limit]
     log.info("{0} ERROR rows to backfill ({1})".format(len(ids), "DRY RUN" if args.dry_run else "writing"))

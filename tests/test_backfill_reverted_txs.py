@@ -149,3 +149,24 @@ def test_repairs_reasons_saved_as_error_object(env):
     assert rows["raw"]["revertReason"] == GAS_REASON
     assert "revertReason" not in rows["node"]
     assert rows["good"]["revertReason"] == "amount is not enough"
+
+
+def test_skips_txs_to_other_contracts(env, monkeypatch):
+    run, eth = env
+    monkeypatch.setattr(backfill, "BATCH", 2)  # several batches
+    mongo = backfill.load_tasks({}).connection_helper.mongo_collection
+    mongo("Transaction").insert_many([
+        {"_id": "o%d" % n, "event": "ERROR", "transactionHash": _h(20 + n), "address": USER, "blockNumber": 90 + n}
+        for n in range(5)])
+    mongo("raw_transactions").insert_many([
+        {"hash": _h(20 + n), "from": USER, "to": "0x" + "99" * 20, "input": "0x12345678", "value": "0",
+         "gas": 100000, "gasPrice": "65164000", "blockNumber": 90 + n} for n in range(5)])
+
+    rows = run()
+    assert all(backfill.MARKER not in rows["o%d" % n] for n in range(5))
+    assert len(eth.calls) == 2  # only the mint and the transfer were replayed
+    assert rows["a"]["revertedFunction"] == "mintDocVendors"
+    assert rows["b"]["revertedFunction"] == "transfer"  # raw tx gone: kept, read from the node
+
+    rows = run("--all")
+    assert all(rows["o%d" % n]["revertReason"] == GAS_REASON for n in range(5))
