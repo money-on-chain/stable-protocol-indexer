@@ -155,3 +155,50 @@ python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python scripts/backfill_omoc.py --config config.json --addresses-only
 ```
+
+---
+
+## `backfill_reverted_txs.py`
+
+One-time backfill of the decoded call on **ERROR rows** (reverted txs) that
+were indexed before the live indexer started decoding them
+(`indexer/revert_info.py`).
+
+### What it does
+
+For every `Transaction` row with `event: "ERROR"`, no `revertedFunction` and
+no `revertBackfilledAt`:
+
+1. Reads the tx calldata from `raw_transactions` (same hash), or from the node
+   with `eth_getTransaction` if that raw tx is gone.
+2. Decodes it like the live indexer: `revertedFunction`, `tokenInvolved`, the
+   amount sent (`RBTCAmount` for mints, `amount` for redeems/transfers) and
+   `otherAddress`/`isPositive` for token transfers.
+3. Replays the call on the block before it, with the tx's own gas price, to get
+   `revertReason` (e.g. `gas price is above the max allowed`). This needs the
+   node to serve that historical state; when it can't, or the replay doesn't
+   fail the same way, the row gets no reason. `--no-reason` skips replays.
+4. `$set`s those fields plus `status: "failed"` and `revertBackfilledAt`. Fields
+   already on the row are never overwritten.
+
+Each run first repairs `revertReason` values that an earlier version saved as
+the node's whole error object (`{'code': -32015, 'message': ...}`).
+
+Rows that could not be decoded are still marked, so a re-run skips them
+(`--retry` redoes them). It never touches `raw_transactions` or the indexer
+cursors, so it is safe to run while the indexer is running.
+
+At the end it logs how many rows there were per function and per revert reason.
+
+### Usage
+
+Same config / env overrides as `backfill_omoc.py` (`--config`, `APP_CONFIG`,
+`APP_MONGO_URI`, `APP_MONGO_DB`, `APP_CONNECTION_URI`).
+
+```bash
+# look first: decode 50 rows and print them, write nothing
+python scripts/backfill_reverted_txs.py --config settings/productive/moc-mainnet.json --dry-run --limit 50
+# run it
+python scripts/backfill_reverted_txs.py --config settings/productive/moc-mainnet.json
+# options: --from-block / --to-block, --no-reason, --retry, --delay <seconds>
+```
