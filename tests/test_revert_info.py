@@ -3,6 +3,7 @@ import json
 import os
 from types import SimpleNamespace
 
+import pytest
 from web3 import Web3
 
 from indexer.revert_info import ERC20_FUNCTIONS_ABI, clean_revert_reason, decode_reverted_call, revert_reason
@@ -113,3 +114,44 @@ def test_clean_revert_reason():
     assert clean_revert_reason("execution reverted: foo") == "foo"
     assert clean_revert_reason("bar") == "bar"
     assert clean_revert_reason(None) is None
+
+
+def _mint_redeem_functions(abi_path):
+    """Every mint/redeem entry point a user can call on that MoC ABI."""
+    return [f for f in _abi(abi_path)
+            if f.get("type") == "function"
+            and f.get("stateMutability") in ("payable", "nonpayable")
+            and f["name"].startswith(("mint", "redeem"))]
+
+
+def _dummy_args(fn_abi):
+    values = {"uint256": 42, "address": Web3.to_checksum_address(VENDOR), "bytes32": b"X2".ljust(32, b"\0")}
+    return [values[i["type"]] for i in fn_abi["inputs"]]
+
+
+@pytest.mark.parametrize("abi_path", ["moc/MoC.abi", "rrc20/MoC.abi"])
+def test_every_mint_redeem_function_is_mapped(abi_path):
+    """Both app modes (MoC: mintBPro..., RRC20: mintRiskPro...) get the token
+    and the amount sent for every mint/redeem function of their ABI."""
+    contract = w3.eth.contract(abi=_abi(abi_path))
+    loaded = {**LOADED, "MoC": SimpleNamespace(sc=contract)}
+    functions = _mint_redeem_functions(abi_path)
+    assert len(functions) >= 10
+    for fn_abi in functions:
+        name = fn_abi["name"]
+        info = decode_reverted_call(_tx(MOC, contract, name, _dummy_args(fn_abi)), ADDRESSES, loaded)
+        assert info["revertedFunction"] == name
+        expected_token = ("RISKPROX" if "Prox" in name else
+                          "RISKPRO" if ("BPro" in name or "RiskPro" in name) else "STABLE")
+        assert info.get("tokenInvolved") == expected_token, name
+        if fn_abi["inputs"] and any(i["type"] == "uint256" for i in fn_abi["inputs"]):
+            field = "RBTCAmount" if name.startswith("mint") else "amount"
+            assert info.get(field) == "42", name
+
+
+def test_rrc20_mint_stable_token():
+    rrc20 = w3.eth.contract(abi=_abi("rrc20/MoC.abi"))
+    loaded = {**LOADED, "MoC": SimpleNamespace(sc=rrc20)}
+    tx = _tx(MOC, rrc20, "mintStableTokenVendors", [10 ** 18, Web3.to_checksum_address(VENDOR)])
+    assert decode_reverted_call(tx, ADDRESSES, loaded) == {
+        "revertedFunction": "mintStableTokenVendors", "tokenInvolved": "STABLE", "RBTCAmount": str(10 ** 18)}

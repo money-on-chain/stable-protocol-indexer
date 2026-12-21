@@ -12,9 +12,12 @@ from indexer.logger import log
 
 
 # Function name prefix -> (operation, tokenInvolved) for calls to the MoC
-# contract. Matched longest-prefix first so "mintBProx" is not read as
-# "mintBPro". Vendor variants (mintDocVendors, ...) share the prefix.
+# contract, in both app modes: MoC (abi/moc/MoC.abi: BPro / Doc names) and
+# RRC20 (abi/rrc20/MoC.abi: RiskPro / StableToken names). Matched in order,
+# so the "...Prox" prefixes must stay before "...Pro". Vendor variants
+# (mintDocVendors, mintRiskProVendors, ...) share the prefix.
 MOC_FUNCTIONS = (
+    # app_mode MoC
     ("mintBProx", "mint", "RISKPROX"),
     ("redeemBProx", "redeem", "RISKPROX"),
     ("mintBPro", "mint", "RISKPRO"),
@@ -23,6 +26,15 @@ MOC_FUNCTIONS = (
     ("redeemFreeDoc", "redeem", "STABLE"),
     ("redeemDocRequest", "redeem", "STABLE"),
     ("redeemAllDoc", "redeem", "STABLE"),
+    # app_mode RRC20
+    ("mintRiskProx", "mint", "RISKPROX"),
+    ("redeemRiskProx", "redeem", "RISKPROX"),
+    ("mintRiskPro", "mint", "RISKPRO"),
+    ("redeemRiskPro", "redeem", "RISKPRO"),
+    ("mintStableToken", "mint", "STABLE"),
+    ("redeemFreeStableToken", "redeem", "STABLE"),
+    ("redeemStableTokenRequest", "redeem", "STABLE"),
+    ("redeemAllStableToken", "redeem", "STABLE"),
 )
 
 # Contract key (contracts_addresses / contracts_loaded) -> tokenInvolved,
